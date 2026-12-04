@@ -1,10 +1,11 @@
 import re
+import sys
 import tempfile
 from collections.abc import Generator
 from datetime import UTC, datetime
 from http import HTTPStatus
 from logging import DEBUG
-from subprocess import Popen
+from subprocess import Popen, check_output, run
 from unittest import mock
 
 import lxml.html
@@ -16,6 +17,7 @@ import aurweb.models.account_type as at
 from aurweb import aur_logging, captcha, db, time
 from aurweb.asgi import app
 from aurweb.db import create, query
+from aurweb.git import auth as git_auth
 from aurweb.models.accepted_term import AcceptedTerm
 from aurweb.models.account_type import (
     DEVELOPER_ID,
@@ -1373,6 +1375,48 @@ def test_post_account_edit_ssh_pub_key(client: TestClient, user: User):
         )
 
     assert response.status_code == int(HTTPStatus.OK)
+
+
+def test_post_account_edit_hybrid_ssh_pubkey(
+    client: TestClient, user: User, tmp_path, monkeypatch, capsys
+):
+    key_type = "ssh-mldsa44-ed25519"
+    if key_type not in check_output(["ssh", "-Q", "key"], text=True).splitlines():
+        pytest.skip("OpenSSH does not support ssh-mldsa44-ed25519")
+
+    keyfile = tmp_path / "hybrid"
+    run(
+        ["ssh-keygen", "-q", "-t", "mldsa44-ed25519", "-N", "", "-f", str(keyfile)],
+        check=True,
+    )
+    public_key = keyfile.with_suffix(".pub").read_text()
+    prefix, blob, *_ = public_key.split()
+    assert prefix == key_type
+    sid = user.login(Request(), "testPassword")
+
+    with client as request:
+        request.cookies = {"AURSID": sid}
+        response = request.post(
+            f"/account/{user.Username}/edit",
+            data={
+                "U": user.Username,
+                "E": user.Email,
+                "PK": public_key,
+                "passwd": "testPassword",
+            },
+        )
+
+    assert response.status_code == HTTPStatus.OK
+    stored = query(SSHPubKey, SSHPubKey.UserID == user.ID).one()
+    assert stored.PubKey == f"{key_type} {blob}"
+
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["aurweb-git-auth", key_type, blob])
+    git_auth.main()
+    output = capsys.readouterr().out
+    assert output.startswith(f'command="AUR_USER={user.Username} AUR_PRIVILEGED=0 ')
+    options = aurweb.config.get("auth", "ssh-options")
+    assert output.rstrip().endswith(f",{options} {stored.PubKey}")
 
 
 def test_post_account_edit_missing_ssh_pubkey(client: TestClient, user: User):
