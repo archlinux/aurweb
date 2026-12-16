@@ -452,10 +452,13 @@ def pkgbase_unvote(pkgbase, user):
     conn.commit()
 
 
-def pkgbase_set_keywords(pkgbase, keywords):
+def pkgbase_set_keywords(pkgbase, keywords, user, privileged):
     pkgbase_id = pkgbase_from_name(pkgbase)
     if not pkgbase_id:
         raise aurweb.exceptions.InvalidPackageBaseException(pkgbase)
+
+    if not privileged and not pkgbase_has_write_access(pkgbase, user):
+        raise aurweb.exceptions.PermissionDeniedException(user)
 
     conn = aurweb.db.Connection()
 
@@ -620,7 +623,7 @@ def serve(action, cmdargv, user, privileged, remote_addr):  # noqa: C901
         os.execl(git_shell_cmd, git_shell_cmd, "-c", cmd)
     elif action == "set-keywords":
         checkarg_atleast(cmdargv, "repository name")
-        pkgbase_set_keywords(cmdargv[1], cmdargv[2:])
+        pkgbase_set_keywords(cmdargv[1], cmdargv[2:], user, privileged)
     elif action == "list-repos":
         checkarg(cmdargv)
         list_repos(user)
